@@ -1,0 +1,14 @@
+[package]
+name = "rational-rotations"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Exact rational rotations SO(2,Q) and SO(3,Q): drift-free composition, holonomy certificates, zero dependencies"
+repository = "https://github.com/SuperInstance/rational-rotations"
+homepage = "https://github.com/SuperInstance/rational-rotations"
+documentation = "https://docs.rs/rational-rotations"
+readme = "README.md"
+keywords = ["rotation","exact-arithmetic","geometry","quaternion"]
+categories = ["mathematics", "science"]
+
+[dependencies]
