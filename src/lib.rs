@@ -17,7 +17,21 @@
 //! kinematics over rational joints, drift-free long-horizon simulation,
 //! teaching. Overflow: `i128` numerators grow under repeated composition of
 //! *distinct* rotations; [`Rot2::compose_checked`] returns `None` instead of
-//! wrapping, and the README measures how many compositions fit.
+//! wrapping, and the README measures how many compositions fit. The
+//! constructors that square a Pythagorean triple ([`Rot2::from_triple`],
+//! [`Rot3::about_x_triple`], [`Rot3::about_y_triple`],
+//! [`Rot3::about_z_triple`]) check their arithmetic as well and return
+//! `None` on overflow.
+//!
+//! # Angle convention: the 3-D triple rotates by twice the 2-D angle
+//!
+//! The 2-D and 3-D triple constructors read the same triple `(a, b, c)`
+//! differently. [`Rot2::from_triple`] yields the rotation by
+//! `atan2(b, a)`. The 3-D constructors build the *half-angle* quaternion
+//! `(a/c, 0, 0, b/c)`, so they rotate by **twice** that angle,
+//! `2 * atan2(b, a)`. The doubling is inherent to the representation — a
+//! rational SO(3) rotation equal to the 2-D angle does not exist for an
+//! arbitrary triple — so it is documented rather than hidden.
 
 use std::fmt;
 
@@ -36,9 +50,16 @@ fn gcd(mut a: i128, mut b: i128) -> i128 {
         a = b;
         b = t;
     }
-    if a == 0 { 1 } else { a }
+    if a == 0 {
+        1
+    } else {
+        a
+    }
 }
 
+// The fallible `Option`-returning signatures deliberately differ from the
+// `std::ops` traits, which cannot express overflow.
+#[allow(clippy::should_implement_trait)]
 impl Rational {
     pub fn new(num: i128, den: i128) -> Option<Self> {
         if den == 0 {
@@ -66,7 +87,9 @@ impl Rational {
     }
     pub fn add(self, o: Self) -> Option<Self> {
         Self::new(
-            self.num.checked_mul(o.den)?.checked_add(o.num.checked_mul(self.den)?)?,
+            self.num
+                .checked_mul(o.den)?
+                .checked_add(o.num.checked_mul(self.den)?)?,
             self.den.checked_mul(o.den)?,
         )
     }
@@ -80,7 +103,10 @@ impl Rational {
         )
     }
     pub fn neg(self) -> Self {
-        Self { num: -self.num, den: self.den }
+        Self {
+            num: -self.num,
+            den: self.den,
+        }
     }
     pub fn sub(self, o: Self) -> Option<Self> {
         self.add(o.neg())
@@ -103,13 +129,28 @@ pub struct Rot2 {
     pub sin: Rational,
 }
 
+/// Pythagorean-triple predicate with overflow detection: `a^2 + b^2 == c^2`
+/// and `c != 0`. `None` means the squares overflowed `i128`, which callers
+/// must treat as "no usable triple" rather than as a wrapped value.
+fn triple_ok(a: i128, b: i128, c: i128) -> Option<bool> {
+    let sum = a.checked_mul(a)?.checked_add(b.checked_mul(b)?)?;
+    Some(c != 0 && sum == c.checked_mul(c)?)
+}
+
 impl Rot2 {
     pub fn identity() -> Self {
-        Self { cos: Rational::one(), sin: Rational::zero() }
+        Self {
+            cos: Rational::one(),
+            sin: Rational::zero(),
+        }
     }
     /// From a Pythagorean triple (a, b, c) with a^2 + b^2 = c^2: cos = a/c, sin = b/c.
+    ///
+    /// The rotation angle is `atan2(b, a)` — half of what the 3-D triple
+    /// constructors produce for the same triple. Returns `None` if the triple
+    /// is not Pythagorean or if the check overflows `i128`.
     pub fn from_triple(a: i128, b: i128, c: i128) -> Option<Self> {
-        if a.checked_mul(a)?.checked_add(b.checked_mul(b)?)? != c.checked_mul(c)? || c == 0 {
+        if !triple_ok(a, b, c)? {
             return None;
         }
         Self::new(Rational::new(a, c)?, Rational::new(b, c)?)
@@ -132,7 +173,10 @@ impl Rot2 {
         }
     }
     pub fn inverse(self) -> Self {
-        Self { cos: self.cos, sin: self.sin.neg() }
+        Self {
+            cos: self.cos,
+            sin: self.sin.neg(),
+        }
     }
     /// Exact composition; `None` on i128 overflow (never wraps, never drifts).
     pub fn compose_checked(self, o: Self) -> Option<Self> {
@@ -160,7 +204,10 @@ impl Rot2 {
     /// Certificate: cos^2+sin^2-1 as an exact rational (0 for any value this
     /// crate constructs; recomputed independently so a checker need not trust us).
     pub fn orthogonality_defect(self) -> Option<Rational> {
-        self.cos.mul(self.cos)?.add(self.sin.mul(self.sin)?)?.sub(Rational::one())
+        self.cos
+            .mul(self.cos)?
+            .add(self.sin.mul(self.sin)?)?
+            .sub(Rational::one())
     }
 }
 
@@ -175,6 +222,11 @@ pub fn holonomy2(loop_rots: &[Rot2]) -> Option<Rot2> {
 }
 
 /// Rational unit quaternion (w, x, y, z), w^2+x^2+y^2+z^2 = 1 exactly: SO(3, Q).
+///
+/// The triple constructors [`Rot3::about_x_triple`],
+/// [`Rot3::about_y_triple`] and [`Rot3::about_z_triple`] read a Pythagorean
+/// triple `(a, b, c)` as a *half-angle* quaternion and therefore rotate by
+/// **twice** the angle of [`Rot2::from_triple`] for the same triple.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Rot3 {
     pub w: Rational,
@@ -185,7 +237,12 @@ pub struct Rot3 {
 
 impl Rot3 {
     pub fn identity() -> Self {
-        Self { w: Rational::one(), x: Rational::zero(), y: Rational::zero(), z: Rational::zero() }
+        Self {
+            w: Rational::one(),
+            x: Rational::zero(),
+            y: Rational::zero(),
+            z: Rational::zero(),
+        }
     }
     pub fn new(w: Rational, x: Rational, y: Rational, z: Rational) -> Option<Self> {
         let s = w.mul(w)?.add(x.mul(x)?)?.add(y.mul(y)?)?.add(z.mul(z)?)?;
@@ -195,44 +252,135 @@ impl Rot3 {
             None
         }
     }
-    /// Rotation about z by a Pythagorean angle (a,b,c): half-angle quaternion
-    /// needs sqrt; instead use axis-angle with rational quaternion directly:
-    /// (w,x,y,z) = (a/c, 0, 0, b/c) is a rotation by twice the triple angle.
+    /// Rotation about the z axis by the Pythagorean triple `(a, b, c)`.
+    ///
+    /// The triple is read as a *half-angle* quaternion `(w, x, y, z) =
+    /// (a/c, 0, 0, b/c)`, so the rotation angle is `2 * atan2(b, a)` —
+    /// **twice** the angle [`Rot2::from_triple`] gives for the same triple.
+    ///
+    /// ```
+    /// use rational_rotations::Rot3;
+    /// let z = Rot3::about_z_triple(3, 4, 5).unwrap();
+    /// let q = z.to_f64();
+    /// let angle = 2.0 * q[3].atan2(q[0]); // 2 * atan2(4, 3) = 1.8546 rad
+    /// assert!((angle - 1.8545904).abs() < 1e-6);
+    /// ```
+    ///
+    /// Returns `None` if the triple is not Pythagorean or if the check
+    /// overflows `i128`.
     pub fn about_z_triple(a: i128, b: i128, c: i128) -> Option<Self> {
-        if a * a + b * b != c * c {
+        if !triple_ok(a, b, c)? {
             return None;
         }
-        Self::new(Rational::new(a, c)?, Rational::zero(), Rational::zero(), Rational::new(b, c)?)
+        Self::new(
+            Rational::new(a, c)?,
+            Rational::zero(),
+            Rational::zero(),
+            Rational::new(b, c)?,
+        )
     }
+    /// Rotation about the x axis by the Pythagorean triple `(a, b, c)`.
+    ///
+    /// The triple is read as a *half-angle* quaternion `(w, x, y, z) =
+    /// (a/c, b/c, 0, 0)`, so the rotation angle is `2 * atan2(b, a)` —
+    /// **twice** the angle [`Rot2::from_triple`] gives for the same triple.
+    ///
+    /// ```
+    /// use rational_rotations::Rot3;
+    /// let x = Rot3::about_x_triple(3, 4, 5).unwrap();
+    /// let q = x.to_f64();
+    /// let angle = 2.0 * q[1].atan2(q[0]); // 2 * atan2(4, 3) = 1.8546 rad
+    /// assert!((angle - 1.8545904).abs() < 1e-6);
+    /// ```
+    ///
+    /// Returns `None` if the triple is not Pythagorean or if the check
+    /// overflows `i128`.
     pub fn about_x_triple(a: i128, b: i128, c: i128) -> Option<Self> {
-        if a * a + b * b != c * c {
+        if !triple_ok(a, b, c)? {
             return None;
         }
-        Self::new(Rational::new(a, c)?, Rational::new(b, c)?, Rational::zero(), Rational::zero())
+        Self::new(
+            Rational::new(a, c)?,
+            Rational::new(b, c)?,
+            Rational::zero(),
+            Rational::zero(),
+        )
     }
+    /// Rotation about the y axis by the Pythagorean triple `(a, b, c)`.
+    ///
+    /// The triple is read as a *half-angle* quaternion `(w, x, y, z) =
+    /// (a/c, 0, b/c, 0)`, so the rotation angle is `2 * atan2(b, a)` —
+    /// **twice** the angle [`Rot2::from_triple`] gives for the same triple.
+    ///
+    /// ```
+    /// use rational_rotations::Rot3;
+    /// let y = Rot3::about_y_triple(3, 4, 5).unwrap();
+    /// let q = y.to_f64();
+    /// let angle = 2.0 * q[2].atan2(q[0]); // 2 * atan2(4, 3) = 1.8546 rad
+    /// assert!((angle - 1.8545904).abs() < 1e-6);
+    /// ```
+    ///
+    /// Returns `None` if the triple is not Pythagorean or if the check
+    /// overflows `i128`.
     pub fn about_y_triple(a: i128, b: i128, c: i128) -> Option<Self> {
-        if a * a + b * b != c * c {
+        if !triple_ok(a, b, c)? {
             return None;
         }
-        Self::new(Rational::new(a, c)?, Rational::zero(), Rational::new(b, c)?, Rational::zero())
+        Self::new(
+            Rational::new(a, c)?,
+            Rational::zero(),
+            Rational::new(b, c)?,
+            Rational::zero(),
+        )
     }
     pub fn inverse(self) -> Self {
-        Self { w: self.w, x: self.x.neg(), y: self.y.neg(), z: self.z.neg() }
+        Self {
+            w: self.w,
+            x: self.x.neg(),
+            y: self.y.neg(),
+            z: self.z.neg(),
+        }
     }
     pub fn compose_checked(self, o: Self) -> Option<Self> {
         let (a, b) = (self, o);
         Some(Self {
-            w: a.w.mul(b.w)?.sub(a.x.mul(b.x)?)?.sub(a.y.mul(b.y)?)?.sub(a.z.mul(b.z)?)?,
-            x: a.w.mul(b.x)?.add(a.x.mul(b.w)?)?.add(a.y.mul(b.z)?)?.sub(a.z.mul(b.y)?)?,
-            y: a.w.mul(b.y)?.sub(a.x.mul(b.z)?)?.add(a.y.mul(b.w)?)?.add(a.z.mul(b.x)?)?,
-            z: a.w.mul(b.z)?.add(a.x.mul(b.y)?)?.sub(a.y.mul(b.x)?)?.add(a.z.mul(b.w)?)?,
+            w: a.w
+                .mul(b.w)?
+                .sub(a.x.mul(b.x)?)?
+                .sub(a.y.mul(b.y)?)?
+                .sub(a.z.mul(b.z)?)?,
+            x: a.w
+                .mul(b.x)?
+                .add(a.x.mul(b.w)?)?
+                .add(a.y.mul(b.z)?)?
+                .sub(a.z.mul(b.y)?)?,
+            y: a.w
+                .mul(b.y)?
+                .sub(a.x.mul(b.z)?)?
+                .add(a.y.mul(b.w)?)?
+                .add(a.z.mul(b.x)?)?,
+            z: a.w
+                .mul(b.z)?
+                .add(a.x.mul(b.y)?)?
+                .sub(a.y.mul(b.x)?)?
+                .add(a.z.mul(b.w)?)?,
         })
     }
     pub fn norm_defect(self) -> Option<Rational> {
-        self.w.mul(self.w)?.add(self.x.mul(self.x)?)?.add(self.y.mul(self.y)?)?.add(self.z.mul(self.z)?)?.sub(Rational::one())
+        self.w
+            .mul(self.w)?
+            .add(self.x.mul(self.x)?)?
+            .add(self.y.mul(self.y)?)?
+            .add(self.z.mul(self.z)?)?
+            .sub(Rational::one())
     }
     pub fn to_f64(self) -> [f64; 4] {
-        [self.w.to_f64(), self.x.to_f64(), self.y.to_f64(), self.z.to_f64()]
+        [
+            self.w.to_f64(),
+            self.x.to_f64(),
+            self.y.to_f64(),
+            self.z.to_f64(),
+        ]
     }
 }
 
@@ -266,7 +414,11 @@ mod tests {
         let r = Rot2::from_triple(20, 21, 29).unwrap();
         let mut acc = Rot2::identity();
         for _ in 0..10_000 {
-            acc = acc.compose_checked(r).unwrap().compose_checked(r.inverse()).unwrap();
+            acc = acc
+                .compose_checked(r)
+                .unwrap()
+                .compose_checked(r.inverse())
+                .unwrap();
         }
         assert_eq!(acc, Rot2::identity());
     }
